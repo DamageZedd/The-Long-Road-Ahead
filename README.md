@@ -7,7 +7,7 @@
 
 *Ditch instant teleports. Experience the journey. Watch your back.*
 
-![Version](https://img.shields.io/badge/version-v2.4.0-e0a43c?style=for-the-badge) ![Author](https://img.shields.io/badge/by-Damage__Zedd-8fae5a?style=for-the-badge) ![Game](https://img.shields.io/badge/S.T.A.L.K.E.R.-Anomaly%201.5.3-555555?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-v2.5.0-e0a43c?style=for-the-badge) ![Author](https://img.shields.io/badge/by-Damage__Zedd-8fae5a?style=for-the-badge) ![Game](https://img.shields.io/badge/S.T.A.L.K.E.R.-Anomaly%201.5.3-555555?style=for-the-badge)
 
 **[Full Changelog](CHANGELOG.md)** · **[GitHub Repository](https://github.com/DamageZedd/The-Long-Road-Ahead)** · **[Latest Release](https://github.com/DamageZedd/The-Long-Road-Ahead/releases/latest)** · **[GAMMA Discord](https://discord.gg/stalker-gamma)**
 
@@ -19,6 +19,20 @@
 The Long Road Ahead is a comprehensive fast travel overhaul and continuous Zone travel simulation mod for S.T.A.L.K.E.R. Anomaly and G.A.M.M.A., inspired by the travel mechanics of *Kingdom Come: Deliverance*. Ditch immersion-breaking instant teleportation: travel takes real time, drains stamina and calories, advances the world clock, and tracks your physical movement across the Zone.
 
 Right-click any discovered map spot, fast-travel marker, or guide to set out. Your journey traverses intermediate territories in accelerated time, plotting animated breadcrumbs across the PDA map. Dynamic threat detection continuously scans nearby ALife simulation squads and mutant packs, pulling you out of travel for dangerous roadside ambushes or giving veteran stalkers a chance to slip past under the cover of night or stormy weather.
+
+---
+
+## 🆕 New in v2.5.0
+
+### 🧭 Plan Your Own Route
+- Right-click a travel spot and choose **Plan route [TLRA]**, then click waypoints on the map. Your journey, its food, water, stamina and time costs, and ambush checks all follow your path, across levels too.
+- No threat information is shown while planning, so it stays a gamble.
+
+### 🛠 Fixes
+- The planner takes input correctly with GAMMA's 3D PDA.
+- Enemies ignore you while you travel.
+- Survival telemetry updates during the trip and includes rest.
+- The Outskirts are drawn in the right place, and cross-level routes take the shortest walk.
 
 ---
 

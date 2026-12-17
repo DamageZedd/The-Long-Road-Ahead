@@ -1,23 +1,25 @@
 # The Long Road Ahead - Changelog
 
-## v2.4.0 — Kingdom Come Animated Travel Map & Interactive Road Encounters
+## v2.5.0 — Plan Your Own Route
 
-### 🧭 Plan Your Own Route *(untested in-game)*
-- **New "Plan route [TLRA]" option** on same-level travel spots (MCM toggle "Enable Route Planning", on by default). The travel map opens in planning mode: left-click places free waypoints (off-road allowed, snapped to walkable ground), right-click or Backspace undoes, arrow keys/WASD pan, the wheel zooms, Enter sets out, Esc cancels. Up to 12 waypoints; with none, the usual road route is used.
+### 🧭 Plan Your Own Route
+- **New "Plan route [TLRA]" option** on travel spots (MCM toggle "Enable Route Planning", on by default). The travel map opens in planning mode: left-click places free waypoints (off-road allowed, snapped to walkable ground), right-click or Backspace undoes, arrow keys/WASD pan, the wheel zooms, Enter sets out, Esc cancels. Up to 12 waypoints; with none, the usual road route is used.
 - **The journey follows your path**: travel time, food, water, stamina and ambush checks all use the planned route's real length and position, so a cautious detour costs more time and calories. No threat information is shown while planning, so outcomes stay random.
 - **Cross-level planning**: the option now appears on travel spots on other levels too. Waypoints may be placed on any level shown on the map; consecutive waypoints must be on the same or a directly connected level (the planner says when one is needed in between). Points on your current level snap to walkable ground; points on other levels can only be checked against the map outline, since their ground data isn't loaded. Journey time scales with how much longer the planned path is than the automatic one, and ambush checks follow the planned path across levels.
 - A planned route is not kept across a save/load mid-journey.
 
-### 🗺️ Map and Telemetry Fixes *(untested in-game)*
+### 🗺️ Map and Telemetry Fixes
 - **Outskirts drawn in the wrong place**: the travel map looked the Outskirts up as central Pripyat, so a journey there never visually arrived and one starting there began inside Pripyat. The two maps are now separate, and the Outskirts no longer borrow Pripyat's roads.
 - **Odd detours across levels**: routes were chosen by counting level crossings only, so ties were picked at random (e.g. Bar to Yantar via Agroprom with a custom transition). The shortest walk on the Zone map now wins.
 - **Survival telemetry**: added a Rest (sleep) readout, and the food, water and sleep shown during travel now use the same random variation as the charge at arrival.
 - Removed the "Safe Stride Mode Active" label. It was decoration and did nothing.
 
-### 🩹 Tester Fixes *(untested in-game)*
+### 🩹 Tester Fixes
 - **Route planner didn't take input**: with GAMMA's 3D PDA the PDA stayed in hand and kept focus over the planner (clicks ignored, the character could still walk, Esc had to be pressed twice). The planner now puts the PDA away exactly like normal travel does, and cancelling gives your weapon back.
 - **Survival telemetry stuck**: hydration read a thirst function GAMMA doesn't have, so it always showed 100%. It now reads the real thirst value, and calories and hydration include the food and water the trip has used so far (charged at arrival), so they fall as you travel. The calorie rate shows the real per-hour cost.
 - **Shot while traveling**: the world keeps running while your journey is simulated. Stalkers and mutants no longer treat you as an enemy while traveling, and blocked hits are now fully cancelled, so limb damage and bleeding can't get through.
+
+## v2.4.0 — Kingdom Come Animated Travel Map & Interactive Road Encounters
 
 ### 🛡️ Busy Hands Type 2 Watchdog Resolution & Post-Travel Crash Prevention
 - **Destroyed Object & Watchdog Crash Elimination**: Fixed the post-travel CTD in `a_rax_wd.script:240` (fatal error: `The Timed Event system has crashed. Known as "Busy Hands" type 2`) triggered during fast-travel time jumps. When time advances hours across a journey (`advance_travel_time`), traders' restock timers expire and trigger `trader_autoinject.timed_update(npc)` with the raw C++ `game_object` pointer of traders on the old level (e.g. Sidorovich on Cordon). Upon cross-zone `ChangeLevel`, the old level is unloaded, destroying the client object; on the destination level, `a_rax_wd.script:168` executed `timed_update` without `pcall`, throwing `Accessing destroyed object`, leaving `last_event` armed, and triggering the fatal watchdog crash 5 seconds later.

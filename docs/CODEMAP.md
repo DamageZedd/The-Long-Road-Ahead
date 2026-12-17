@@ -1,6 +1,6 @@
 # TLRA Code Map
 
-Read-only map of the `.script` files in The Long Road Ahead (v2.4.0). Built from `grep -n` over the source. Line numbers drift after edits.
+Read-only map of the `.script` files in The Long Road Ahead (v2.5.0). Built from `grep -n` over the source. Line numbers drift after edits.
 
 Files covered:
 
