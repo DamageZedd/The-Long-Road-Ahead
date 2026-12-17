@@ -8,6 +8,12 @@
 - **Cross-level planning**: the option now appears on travel spots on other levels too. Waypoints may be placed on any level shown on the map; consecutive waypoints must be on the same or a directly connected level (the planner says when one is needed in between). Points on your current level snap to walkable ground; points on other levels can only be checked against the map outline, since their ground data isn't loaded. Journey time scales with how much longer the planned path is than the automatic one, and ambush checks follow the planned path across levels.
 - A planned route is not kept across a save/load mid-journey.
 
+### 🗺️ Map and Telemetry Fixes *(untested in-game)*
+- **Outskirts drawn in the wrong place**: the travel map looked the Outskirts up as central Pripyat, so a journey there never visually arrived and one starting there began inside Pripyat. The two maps are now separate, and the Outskirts no longer borrow Pripyat's roads.
+- **Odd detours across levels**: routes were chosen by counting level crossings only, so ties were picked at random (e.g. Bar to Yantar via Agroprom with a custom transition). The shortest walk on the Zone map now wins.
+- **Survival telemetry**: added a Rest (sleep) readout, and the food, water and sleep shown during travel now use the same random variation as the charge at arrival.
+- Removed the "Safe Stride Mode Active" label. It was decoration and did nothing.
+
 ### 🩹 Tester Fixes *(untested in-game)*
 - **Route planner didn't take input**: with GAMMA's 3D PDA the PDA stayed in hand and kept focus over the planner (clicks ignored, the character could still walk, Esc had to be pressed twice). The planner now puts the PDA away exactly like normal travel does, and cancelling gives your weapon back.
 - **Survival telemetry stuck**: hydration read a thirst function GAMMA doesn't have, so it always showed 100%. It now reads the real thirst value, and calories and hydration include the food and water the trip has used so far (charged at arrival), so they fall as you travel. The calorie rate shows the real per-hour cost.

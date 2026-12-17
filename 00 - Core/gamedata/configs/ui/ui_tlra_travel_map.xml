@@ -94,7 +94,7 @@
             <text font="letterica18" r="245" g="195" b="75">EXPEDITION: CORDON</text>
         </txt_title>
         <txt_route x="12" y="30" width="286" height="18">
-            <text font="letterica16" r="220" g="215" b="200">Route Trek: 597m | Safe Stride Mode Active</text>
+            <text font="letterica16" r="220" g="215" b="200">Route Trek: 597m</text>
         </txt_route>
         <txt_pace x="12" y="50" width="286" height="18">
             <text font="letterica16" r="190" g="180" b="150">Slow Pace / ALife Radar Scanning</text>
@@ -179,13 +179,16 @@
         <txt_calories x="10" y="26" width="160" height="18">
             <text font="letterica16" r="240" g="225" b="190">Calories: 2,500 kcal</text>
         </txt_calories>
-        <txt_hydration x="10" y="48" width="160" height="18">
+        <txt_hydration x="10" y="44" width="160" height="18">
             <text font="letterica16" r="130" g="205" b="250">Hydration: 99%</text>
         </txt_hydration>
-        <txt_stamina x="10" y="70" width="160" height="18">
+        <txt_sleep x="10" y="62" width="160" height="18">
+            <text font="letterica16" r="200" g="180" b="240">Rest: 99%</text>
+        </txt_sleep>
+        <txt_stamina x="10" y="80" width="160" height="18">
             <text font="letterica16" r="145" g="235" b="140">Stamina: 99%</text>
         </txt_stamina>
-        <txt_encumbrance x="10" y="94" width="260" height="18">
+        <txt_encumbrance x="10" y="102" width="260" height="18">
             <text font="letterica16" r="215" g="210" b="200">Pack: 34.8 kg / 60 kg [3.4 m/s]</text>
         </txt_encumbrance>
 

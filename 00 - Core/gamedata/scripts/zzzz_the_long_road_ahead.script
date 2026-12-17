@@ -1095,7 +1095,8 @@ ZONE_CURATED_ROADS['military']        = ZONE_CURATED_ROADS['l07_military']
 ZONE_CURATED_ROADS['yantar']          = ZONE_CURATED_ROADS['l08_yantar']
 ZONE_CURATED_ROADS['deadcity']        = ZONE_CURATED_ROADS['l09_deadcity']
 ZONE_CURATED_ROADS['radar']           = ZONE_CURATED_ROADS['l10_radar']
-ZONE_CURATED_ROADS['pripyat']         = ZONE_CURATED_ROADS['l11_pripyat']
+-- The Outskirts are not central Pripyat; empty stops the substring lookup from borrowing l11_pripyat roads
+ZONE_CURATED_ROADS['pripyat']         = {}
 ZONE_CURATED_ROADS['marsh']           = ZONE_CURATED_ROADS['k00_marsh']
 ZONE_CURATED_ROADS['darkscape']       = ZONE_CURATED_ROADS['k01_darkscape']
 ZONE_CURATED_ROADS['trucks_cemetery'] = ZONE_CURATED_ROADS['k02_trucks_cemetery']
@@ -2049,63 +2050,65 @@ local function is_zone_blocked(name)
     return false
 end
 
+-- Walking cost between two neighbouring levels: distance between their centres on the global map,
+-- plus a little per crossing so near-ties prefer fewer transitions.
+local function zone_hop_cost(a, b)
+    local rect_of = ui_tlra_travel_map and ui_tlra_travel_map.get_level_global_rect
+    local ra, rb = rect_of and rect_of(a), rect_of and rect_of(b)
+    if not (ra and rb) then return 300 end
+    local dx = (ra.x1 + ra.x2 - rb.x1 - rb.x2) * 0.5
+    local dz = (ra.z1 + ra.z2 - rb.z1 - rb.z2) * 0.5
+    return math.sqrt(dx * dx + dz * dz) + 25
+end
+
+-- Dijkstra over the level graph. Counting crossings alone picked between equal-count routes at random,
+-- e.g. Bar-Agroprom-Yantar instead of Bar-Wild Territory-Yantar with a custom transition installed.
+local function shortest_zone_path(src, dst, neighbours)
+    local dist, prev, done = { [src] = 0 }, {}, {}
+    while true do
+        local node, best = nil, math.huge
+        for n, d in pairs(dist) do
+            if not done[n] and (d < best or (d == best and n < node)) then node, best = n, d end
+        end
+        if not node then return nil end
+        if node == dst then break end
+        done[node] = true
+        for nb, _ in pairs(neighbours(node)) do
+            if not done[nb] and not is_zone_blocked(nb) then
+                local d = best + zone_hop_cost(node, nb)
+                if not dist[nb] or d < dist[nb] then dist[nb], prev[nb] = d, node end
+            end
+        end
+    end
+    local path = { dst }
+    while path[1] ~= src do table.insert(path, 1, prev[path[1]]) end
+    return path
+end
+
 function find_zone_path(src, dst)
-    local pairs_ = pairs
     if src == dst then return {src} end
+
+    local function dynamic_neighbours(node)
+        return (tlra.dynamic_map and tlra.dynamic_map[node]) or {}
+    end
 
     -- Phase 1: Try finding a path using purely dynamically scanned transitions (100% physically accurate)
     if tlra.dynamic_map and tlra.dynamic_map[src] then
-        local queue   = {{src}}
-        local visited = {[src] = true}
-        while #queue > 0 do
-            local path = table.remove(queue, 1)
-            local node = path[#path]
-
-            local seen = {}
-            if tlra.dynamic_map[node] then
-                for nb, _ in pairs_(tlra.dynamic_map[node]) do seen[nb] = true end
-            end
-
-            for nb, _ in pairs_(seen) do
-                if not visited[nb] and not is_zone_blocked(nb) then
-                    visited[nb] = true
-                    local p = {unpack(path)}
-                    p[#p+1] = nb
-                    if nb == dst then 
-                        tlra_log(" BFS: Pure dynamic path found: %s", table.concat(p, " -> "))
-                        return p 
-                    end
-                    queue[#queue+1] = p
-                end
-            end
+        local path = shortest_zone_path(src, dst, dynamic_neighbours)
+        if path then
+            tlra_log(" Route: Pure dynamic path found: %s", table.concat(path, " -> "))
+            return path
         end
     end
 
     -- Phase 2: Fallback to merged static + dynamic map if pure dynamic path is not found
-    tlra_log(" BFS: Pure dynamic path not found, falling back to static-integrated BFS")
-    local queue   = {{src}}
-    local visited = {[src] = true}
-    while #queue > 0 do
-        local path = table.remove(queue, 1)
-        local node = path[#path]
-
+    tlra_log(" Route: Pure dynamic path not found, falling back to static-integrated search")
+    return shortest_zone_path(src, dst, function(node)
         local seen = {}
         for _, nb in ipairs(STATIC_ZONE_MAP[node] or {}) do seen[nb] = true end
-        if tlra.dynamic_map and tlra.dynamic_map[node] then
-            for nb, _ in pairs_(tlra.dynamic_map[node]) do seen[nb] = true end
-        end
-
-        for nb, _ in pairs_(seen) do
-            if not visited[nb] and not is_zone_blocked(nb) then
-                visited[nb] = true
-                local p = {unpack(path)}
-                p[#p+1] = nb
-                if nb == dst then return p end
-                queue[#queue+1] = p
-            end
-        end
-    end
-    return nil
+        for nb, _ in pairs(dynamic_neighbours(node)) do seen[nb] = true end
+        return seen
+    end)
 end
 
 
@@ -2797,6 +2800,7 @@ function start_travel_sequence(pos, lvid, gvid, is_transition, final_gvid, is_gu
     tlra.start_travel_tg = tlra.last_update_tg
     tlra.next_update    = tlra.last_update_tg + 100
     tlra.start_game_time = game.get_game_time()
+    tlra.drain_variance = nil -- rolled once per journey, so the travel map and the arrival charge agree
 
     local ok_tf, cur_tf = pcall(function() return level.get_time_factor() end)
     tlra.orig_time_factor = (ok_tf and cur_tf) or 10
@@ -4451,8 +4455,19 @@ local function apply_diet_system_hunger(hours, hunger_rate, drain_mod)
     return true
 end
 
+local function journey_variance()
+    if not tlra.drain_variance then
+        tlra.drain_variance = {
+            satiety = get_random_variance(70, 130),
+            thirst  = get_random_variance(70, 130),
+            sleep   = get_random_variance(70, 130),
+        }
+    end
+    return tlra.drain_variance
+end
+
 -- Survival drain that the arrival time jump will apply for the distance covered so far.
--- Mirrors advance_travel_time + apply_final_stats (without random variance) so the travel map
+-- Mirrors advance_travel_time + apply_final_stats (same per-journey variance) so the travel map
 -- can show values that fall as the journey progresses instead of only at arrival.
 function get_pending_travel_drain()
     local cfg = tlra.active_config
@@ -4470,9 +4485,11 @@ function get_pending_travel_drain()
     local pending_h = math.max(0, ratio * tlra.expected_duration * 60 / speed_mod - elapsed) / 3600
     local drain_mod = tlra._weight_drain_mod or 1.0
     local hr = cfg.hunger_rate or 0.10
+    local var = journey_variance()
     return {
-        satiety       = hr * 0.12 * pending_h * drain_mod / speed_mod,
-        thirst_units  = (cfg.thirst_rate or 1.0) * pending_h * 360 * drain_mod / speed_mod,
+        satiety       = hr * 0.12 * pending_h * drain_mod * var.satiety / speed_mod,
+        thirst_units  = (cfg.thirst_rate or 1.0) * pending_h * 360 * drain_mod * var.thirst / speed_mod,
+        sleep_units   = (cfg.sleep_rate or 1.0) * pending_h * 360 * drain_mod * var.sleep / speed_mod,
         kcal_per_hour = hr * 0.12 * 2500 * drain_mod / speed_mod,
     }
 end
@@ -4489,13 +4506,13 @@ function apply_final_stats(skipped_sec)
     local diet_applied = apply_diet_system_hunger(hours, hr * 0.1 / tlra.speed_mod, drain_mod)
 
     if not diet_applied then
-        local satiety_drain = hr * 0.12 * hours * drain_mod * get_random_variance(70, 130) / tlra.speed_mod
+        local satiety_drain = hr * 0.12 * hours * drain_mod * journey_variance().satiety / tlra.speed_mod
         if satiety_drain > 0 and db.actor.change_satiety then
             db.actor:change_satiety(-satiety_drain)
         end
     end
 
-    local tr_units = (cfg.thirst_rate or 1.0) * hours * 360 * drain_mod * get_random_variance(70, 130) / tlra.speed_mod
+    local tr_units = (cfg.thirst_rate or 1.0) * hours * 360 * drain_mod * journey_variance().thirst / tlra.speed_mod
     if tr_units > 0 and actor_status_thirst and actor_status_thirst.get_last_drink then
         local val, idx = get_script_upvalue(actor_status_thirst.get_last_drink, "last_drink")
         if idx then
@@ -4505,7 +4522,7 @@ function apply_final_stats(skipped_sec)
         end
     end
 
-    local sr_units = (cfg.sleep_rate or 1.0) * hours * 360 * drain_mod * get_random_variance(70, 130) / tlra.speed_mod
+    local sr_units = (cfg.sleep_rate or 1.0) * hours * 360 * drain_mod * journey_variance().sleep / tlra.speed_mod
     if sr_units > 0 and actor_status_sleep and actor_status_sleep.get_last_sleep then
         local val, idx = get_script_upvalue(actor_status_sleep.get_last_sleep, "last_sleep")
         if idx then

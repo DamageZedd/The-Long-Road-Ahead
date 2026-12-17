@@ -260,8 +260,9 @@ local LEVEL_SECTION_NAMES = {
     ["l09_deadcity"]            = { "l09_deadcity", "deadcity" },
     ["radar"]                   = { "l10_radar", "radar" },
     ["l10_radar"]               = { "l10_radar", "radar" },
-    ["pripyat"]                 = { "l11_pripyat", "pripyat" },
-    ["l11_pripyat"]             = { "l11_pripyat", "pripyat" },
+    -- "pripyat" is the Outskirts and l11_pripyat is central Pripyat: two different maps, never alias them
+    ["pripyat"]                 = { "pripyat" },
+    ["l11_pripyat"]             = { "l11_pripyat" },
     ["stancia"]                 = { "l12_stancia", "stancia" },
     ["l12_stancia"]             = { "l12_stancia", "stancia" },
     ["stancia_2"]               = { "l12_stancia_2", "stancia_2" },
@@ -663,6 +664,7 @@ function UIRoadAheadTravelMap:InitControls()
     xml:InitTextWnd("vitals_panel:vitals_hdr_txt", self.vitals_panel)
     self.txt_calories       = xml:InitTextWnd("vitals_panel:txt_calories", self.vitals_panel)
     self.txt_hydration      = xml:InitTextWnd("vitals_panel:txt_hydration", self.vitals_panel)
+    self.txt_sleep          = xml:InitTextWnd("vitals_panel:txt_sleep", self.vitals_panel)
     self.txt_stamina        = xml:InitTextWnd("vitals_panel:txt_stamina", self.vitals_panel)
     self.txt_encumbrance    = xml:InitTextWnd("vitals_panel:txt_encumbrance", self.vitals_panel)
     self.txt_rad            = xml:InitTextWnd("vitals_panel:txt_rad", self.vitals_panel)
@@ -967,7 +969,7 @@ function UIRoadAheadTravelMap:StartJourney(start_pos, dest_pos, level_name, is_t
         self.txt_title:SetText(string.format("EXPEDITION: %s", string.upper(display_dest)))
     end
     if self.txt_route_info then
-        self.txt_route_info:SetText(string.format("ROUTE TREK: %dm | SAFE STRIDE MODE ACTIVE", math.floor(self.travel_dist)))
+        self.txt_route_info:SetText(string.format("ROUTE TREK: %dm", math.floor(self.travel_dist)))
     end
     if self.txt_pace then
         self.txt_pace:SetText("SLOW PACE / SCANNING")
@@ -1459,6 +1461,18 @@ function UIRoadAheadTravelMap:UpdateSurvivalVitals()
     end)
     thirst = math.max(0.0, math.min(1.0, thirst))
     if self.txt_hydration then self.txt_hydration:SetText(string.format("HYDRATION: %d%%", math.floor(thirst * 100))) end
+
+    -- Same as thirst: the game exposes sleep deprivation (0..10000), shown here as remaining rest
+    local rest = 1.0
+    pcall(function()
+        local ss = actor_status_sleep
+        if not (ss and ss.get_last_sleep) then return end
+        local units = ss.get_last_sleep() or 0
+        if pending then units = units + pending.sleep_units end
+        rest = 1.0 - units / 10000
+    end)
+    rest = math.max(0.0, math.min(1.0, rest))
+    if self.txt_sleep then self.txt_sleep:SetText(string.format("REST: %d%%", math.floor(rest * 100))) end
 
     local stam = 1.0
     pcall(function()
