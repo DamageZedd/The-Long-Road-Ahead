@@ -56,6 +56,7 @@ globals = {
     "open_planner",
     "open_route_planner",
     "get_pending_travel_drain",
+    "get_real_max_weight",
     "on_enemy_eval",
     "polyline_length",
     "polyline_point_at",

@@ -285,6 +285,7 @@ local LEVEL_SECTION_NAMES = {
     ["l11_hospital"]            = { "l11_hospital", "hospital", "l11u_hospital" },
     ["y04_pole"]                = { "y04_pole", "pole" },
     ["pole"]                    = { "y04_pole", "pole" },
+    ["meadow"]                  = { "y04_pole", "pole", "meadow" },
 }
 
 -- Authentic PDA Multi-Zone Regional Map Definitions
@@ -931,6 +932,11 @@ function UIRoadAheadTravelMap:StartJourney(start_pos, dest_pos, level_name, is_t
             table.insert(waypoints, vector():set(self.dest_gpos.x, 0, self.dest_gpos.y))
             self.route_node_info[#waypoints] = self.dest_level_name or self.level_name
         end
+
+        -- Undergrounds have no place on the map: put the markers where the drawn route starts and ends
+        local first_wp, last_wp = waypoints[1], waypoints[#waypoints]
+        if not get_level_global_rect(self.level_name) then self.start_gpos = vector2():set(first_wp.x, first_wp.z) end
+        if not get_level_global_rect(self.dest_level_name) then self.dest_gpos = vector2():set(last_wp.x, last_wp.z) end
 
         self.waypoints = waypoints
         self.seg_lengths = {}
@@ -1802,6 +1808,9 @@ end
 function UIRoadAheadTravelMap:RefreshPlanner()
     if not (self.planning and self.plan_center) then return end
     self:UpdateViewport(vector():set(self.plan_center.x, 0, self.plan_center.y), 1.0)
+    -- The view stops at the map edge; keep the centre there too, or panning back seems stuck
+    self.plan_center.x = self.vp_u1 + 512 / self.vp_zoom
+    self.plan_center.y = self.vp_v1 + 384 / (self.vp_zoom * self.vp_aspect)
 end
 
 function UIRoadAheadTravelMap:AddPlanPoint()

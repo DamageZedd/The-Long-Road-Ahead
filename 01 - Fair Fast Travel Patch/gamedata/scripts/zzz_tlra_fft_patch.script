@@ -23,8 +23,9 @@ function on_before_fast_travel(trip)
     local dest_pos = trip.pos or trip.dpos
     if not dest_pos then return end
 
-    local lvid = trip.level_vertex_id or db.actor:level_vertex_id()
-    local gvid = trip.game_vertex_id  or db.actor:game_vertex_id()
+    local dest = trip.dest
+    local lvid = trip.level_vertex_id or (dest and dest.m_level_vertex_id) or db.actor:level_vertex_id()
+    local gvid = trip.game_vertex_id  or (dest and dest.m_game_vertex_id) or db.actor:game_vertex_id()
 
     -- Signal TLRA to start the physical journey using FFT specs
     -- The actual specs (cost/time) will be pulled from FFT inside start_travel_sequence
@@ -32,6 +33,8 @@ function on_before_fast_travel(trip)
     local is_guide = (trip.mode == "guide")
     
     if zzzz_the_long_road_ahead.start_travel_sequence(dest_pos, lvid, gvid, is_transition, gvid, is_guide) then
+        -- FFT aborts on ret_value; without it FFT also charged and teleported the player itself
+        trip.ret_value = false
         trip.cancel = true
     end
 end

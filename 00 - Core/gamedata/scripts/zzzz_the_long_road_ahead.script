@@ -86,6 +86,7 @@ local KEY_IS_GUIDE   = "tlra_ig"
 local KEY_DOT_COUNT  = "tlra_dc"
 local KEY_STATS_AMB  = "tlra_sa"
 local KEY_STATS_POS  = "tlra_sp"
+local KEY_ARRIVED    = "tlra_arr" -- set right before ChangeLevel, consumed on the destination level
 local KEY_SAVED_WPN  = "tlra_sw"
 local KEY_SAVED_SLOT = "tlra_ss"
 
@@ -160,7 +161,7 @@ local function tlra_log(fmt, ...)
         local ok, res = pcall(string.format, fmt, ...)
         if ok then msg = res else msg = fmt .. " (Formatting Failed)" end
     end
-    -- printf("TLRA DEBUG: " .. msg)
+    printf("[TLRA] %s", msg)
 end
 
 -- ============================================================
@@ -281,7 +282,8 @@ local function secure_timed_events()
             local safe_f = function(...)
                 local ok, res = pcall(f, ...)
                 if not ok then
-                    tlra_log(" Caught error in timed event [%s][%s]: %s", tostring(ev_id), tostring(act_id), tostring(res))
+                    -- Always logged: this wrapper also covers other mods' events, so never hide their errors
+                    printf("[TLRA] Caught error in timed event [%s][%s]: %s", tostring(ev_id), tostring(act_id), tostring(res))
                     return true -- Drop event cleanly on unhandled error
                 end
                 return res
@@ -834,6 +836,9 @@ local function get_safe_pos(pos)
             end
         end
     end
+    -- Nothing walkable straight above: search around before giving up, so nobody is dropped under the map
+    local near = snap_route_point(pos)
+    if near then return vector():set(near.x, near.y + 0.25, near.z) end
     return vector():set(pos.x, pos.y + 1.5, pos.z)
 end
 
@@ -892,6 +897,9 @@ function get_custom_cross_route()
         return nil
     end
     if not (ui_tlra_travel_map and ui_tlra_travel_map.coord_to_global_uv) then return nil end
+    if not (ui_tlra_travel_map.get_level_global_rect(plan.src_lvl) and ui_tlra_travel_map.get_level_global_rect(plan.dst_lvl)) then
+        return nil
+    end
     local s_uv = ui_tlra_travel_map.coord_to_global_uv(tlra.start_pos, plan.src_lvl)
     local d_uv = ui_tlra_travel_map.coord_to_global_uv(tlra.dest_pos, plan.dst_lvl)
     if not (s_uv and d_uv) then return nil end
@@ -1153,15 +1161,9 @@ function get_level_road_nodes(lvl_name)
         return level_road_graph[cur_level]
     end
 
-    local curated = ZONE_CURATED_ROADS[cur_level]
-    if not curated then
-        for k, v in pairs(ZONE_CURATED_ROADS) do
-            if string.find(k, cur_level) or string.find(cur_level, k) then
-                curated = v
-                break
-            end
-        end
-    end
+    -- Exact names only: substring matching gave Jupiter Underground the roads of Jupiter
+    local canon_level = resolve_level_name(cur_level) or cur_level
+    local curated = ZONE_CURATED_ROADS[cur_level] or ZONE_CURATED_ROADS[canon_level]
 
     local nodes = {}
     local edges = {}
@@ -1241,7 +1243,7 @@ function get_level_road_nodes(lvl_name)
                     local ok_lid, lid = pcall(function() return game_graph():vertex(smrt.smrt.m_game_vertex_id):level_id() end)
                     if ok_lid and lid then
                         local lname = alife():level_name(lid)
-                        if lname == cur_level or string.find(lname, cur_level) or string.find(cur_level, lname) then
+                        if lname == cur_level or resolve_level_name(lname) == canon_level then
                             local is_dup = false
                             for _, en in ipairs(nodes) do
                                 if dist2d(en.pos, p) < 25.0 then
@@ -1382,6 +1384,38 @@ function find_road_path(start_pos, dest_pos, lvl_name)
     return nil
 end
 
+-- Undergrounds and some modded levels have no place on the global map; they cannot be drawn
+local function has_map_place(lvl)
+    local ui = ui_tlra_travel_map
+    if not (ui and ui.get_level_global_rect and ui.get_level_bounds) then return false end
+    return ui.get_level_global_rect(lvl) ~= nil and ui.get_level_bounds(lvl) ~= nil
+end
+
+-- Centre of a level in global map pixels
+local function level_center_uv(lvl)
+    if not has_map_place(lvl) then return nil end
+    local b = ui_tlra_travel_map.get_level_bounds(lvl)
+    return ui_tlra_travel_map.coord_to_global_uv(vector():set((b.x1 + b.x2) * 0.5, 0, (b.z1 + b.z2) * 0.5), lvl)
+end
+
+-- Real position of a transition between two levels (any level, online or not), nearest to ref_uv when several exist
+local function door_pos_between(from_lvl, to_lvl, ref_uv)
+    local ids = tlra.door_registry and tlra.door_registry[from_lvl] and tlra.door_registry[from_lvl][to_lvl]
+    local best, best_d = nil, math.huge
+    for _, id in ipairs(ids or {}) do
+        local obj = alife_object(id)
+        if obj and obj.position then
+            local d = 0
+            if ref_uv then
+                local uv = ui_tlra_travel_map.coord_to_global_uv(obj.position, from_lvl)
+                d = (uv.x - ref_uv.x)^2 + (uv.y - ref_uv.z)^2
+            end
+            if d < best_d then best, best_d = to_vector(obj.position), d end
+        end
+    end
+    return best
+end
+
 function build_cross_zone_route(src_lvl, dst_lvl, start_pos, dest_pos)
     src_lvl = resolve_level_name(src_lvl) or src_lvl
     dst_lvl = resolve_level_name(dst_lvl) or dst_lvl
@@ -1405,6 +1439,16 @@ function build_cross_zone_route(src_lvl, dst_lvl, start_pos, dest_pos)
     end
 
     local n_levels = #path
+
+    -- Centre of the next level along the path that can be drawn
+    local function next_center_uv(k)
+        for j = k + 1, n_levels do
+            local uv = level_center_uv(path[j])
+            if uv then return uv end
+        end
+        return nil
+    end
+
     for k = 1, n_levels do
         local lvl = path[k]
         local lvl_entry = nil
@@ -1419,8 +1463,7 @@ function build_cross_zone_route(src_lvl, dst_lvl, start_pos, dest_pos)
                 else
                     local graph_data = get_level_road_nodes(lvl)
                     if graph_data and graph_data.nodes and #graph_data.nodes > 0 then
-                        local next_rect = ui_tlra_travel_map and ui_tlra_travel_map.get_level_global_rect and ui_tlra_travel_map.get_level_global_rect(path[2])
-                        local target_uv = next_rect and vector2():set((next_rect.x1 + next_rect.x2) * 0.5, (next_rect.z1 + next_rect.z2) * 0.5)
+                        local target_uv = next_center_uv(k)
                         local best_n, best_d = nil, 9999999
                         for _, nd in ipairs(graph_data.nodes) do
                             local nuv = ui_tlra_travel_map.coord_to_global_uv(nd.pos, lvl)
@@ -1455,8 +1498,7 @@ function build_cross_zone_route(src_lvl, dst_lvl, start_pos, dest_pos)
             local graph_data = get_level_road_nodes(lvl)
             if graph_data and graph_data.nodes and #graph_data.nodes > 0 then
                 local prev_uv = global_waypoints[#global_waypoints]
-                local next_rect = ui_tlra_travel_map and ui_tlra_travel_map.get_level_global_rect and ui_tlra_travel_map.get_level_global_rect(path[k+1])
-                local target_uv = next_rect and vector2():set((next_rect.x1 + next_rect.x2) * 0.5, (next_rect.z1 + next_rect.z2) * 0.5)
+                local target_uv = next_center_uv(k)
 
                 local best_entry, best_ed = nil, 9999999
                 local best_exit, best_xd = nil, 9999999
@@ -1476,13 +1518,24 @@ function build_cross_zone_route(src_lvl, dst_lvl, start_pos, dest_pos)
             end
         end
 
+        -- Real transition positions beat the guesses above
+        if k > 1 then
+            lvl_entry = door_pos_between(lvl, path[k-1], global_waypoints[#global_waypoints]) or lvl_entry
+        end
+        if k > 1 and k < n_levels then
+            lvl_exit = door_pos_between(lvl, path[k+1]) or lvl_exit
+        end
+
         -- Find road path on this level
+        local drawable = has_map_place(lvl)
         local rpath = nil
-        if lvl_entry and lvl_exit then
+        if drawable and lvl_entry and lvl_exit then
             rpath = find_road_path(lvl_entry, lvl_exit, lvl)
         end
 
-        if rpath and #rpath > 0 then
+        if not drawable then
+            tlra_log(" Level %s has no place on the global map, not drawn", lvl)
+        elseif rpath and #rpath > 0 then
             for _, pt in ipairs(rpath) do
                 add_uv_point(pt, lvl)
             end
@@ -1505,6 +1558,14 @@ end
 local function get_safe_lvid_pos(ratio)
     if not (tlra.start_pos and tlra.dest_pos) then return nil end
     local r = math.max(0.0, math.min(1.0, ratio or 0.0))
+
+    -- A player-planned route is where the traveler really is
+    local planned = get_custom_route_polyline()
+    if planned then
+        local p = polyline_point_at(planned, r, vector())
+        local sn = snap_route_point(p) or p
+        return sn, level.vertex_id(sn)
+    end
 
     -- If dot_positions exists, interpolate along the actual road route polyline
     if tlra.dot_positions and #tlra.dot_positions > 0 then
@@ -1809,7 +1870,7 @@ local function schedule_arrival_weapon_unlock(is_arrival)
     -- Pulse 3 (1.2s): Sanity check - clear safety and verify weapon state
     CreateTimeEvent("tlra", "unlock_pulse_3", 1.2, function()
         tlra_restore_weapons(false)
-        tlra.safety_until = 0
+        tlra.safety_until = is_arrival and (time_global() + 3000) or 0
         pcall(function() save_var(db.actor, "surge_immuned", false) end)
         tlra_log(" Safety and surge immunity cleared on weapon unlock pulse 3.")
         return true
@@ -2074,7 +2135,8 @@ local function shortest_zone_path(src, dst, neighbours)
         if node == dst then break end
         done[node] = true
         for nb, _ in pairs(neighbours(node)) do
-            if not done[nb] and not is_zone_blocked(nb) then
+            -- The Brain Scorcher gate only stops you entering the north, not moving around inside it
+            if not done[nb] and (NORTH_ZONES[node] or not is_zone_blocked(nb)) then
                 local d = best + zone_hop_cost(node, nb)
                 if not dist[nb] or d < dist[nb] then dist[nb], prev[nb] = d, node end
             end
@@ -2284,7 +2346,8 @@ function find_door_to_legacy(target_lvl_name)
     -- Final desperate fallback: match by destination level ID if possible
     local target_lid = nil
     for lid, name in pairs(tlra.level_names) do
-        if name == target_lvl_name then target_lid = lid break end
+        -- resolve_level_name also caches string keys; only numeric ids can match a level id
+        if type(lid) == "number" and name == target_lvl_name then target_lid = lid break end
     end
     
     if target_lid then
@@ -2612,7 +2675,7 @@ function get_diet_calories()
     return 2200
 end
 
-function start_travel_sequence(pos, lvid, gvid, is_transition, final_gvid, is_guide)
+local function start_travel_sequence_impl(pos, lvid, gvid, _, final_gvid, is_guide)
     local mfloor = math.floor
     local sformat = string.format
     local tostr = tostring
@@ -2622,12 +2685,17 @@ function start_travel_sequence(pos, lvid, gvid, is_transition, final_gvid, is_gu
 
     -- v2.0.8: Set traveling flag immediately to close double-click race window.
     tlra.is_traveling = true
+    tlra.is_paused = false
+    tlra.speed_mod = 1.0
+    tlra._weight_drain_mod = 1.0
 
     -- Save current active weapon slot before travel/PDA overrides it
+    local had_weapon = false
     if actor and actor.active_slot then
         local cur_slot = actor:active_slot()
         if cur_slot ~= 0 and cur_slot ~= 8 then
             tlra.last_equipped_slot = cur_slot
+            had_weapon = true
         end
     end
 
@@ -2654,6 +2722,7 @@ function start_travel_sequence(pos, lvid, gvid, is_transition, final_gvid, is_gu
     local function fail_start(message, secs)
         if message then tlra_msg(message, secs or 4) end
         tlra_clear()
+        if had_weapon then tlra_restore_weapons(false) end -- hands were emptied above
         return false
     end
 
@@ -2790,6 +2859,11 @@ function start_travel_sequence(pos, lvid, gvid, is_transition, final_gvid, is_gu
     tlra.dot_count = tlra.is_guide and mfloor(base_dots * 0.5) or base_dots
     if tlra.is_transition and tlra.first_door_pos then
         tlra.dot_positions = build_navmesh_dots(tlra.start_pos, tlra.first_door_pos, tlra.dot_count)
+    elseif get_custom_route_polyline() then
+        local planned = get_custom_route_polyline()
+        for i = 1, tlra.dot_count do
+            tlra.dot_positions[i] = polyline_point_at(planned, i / (tlra.dot_count + 1), vector())
+        end
     else
         tlra.dot_positions = build_navmesh_dots(tlra.start_pos, tlra.dest_pos, tlra.dot_count)
     end
@@ -2911,6 +2985,28 @@ function start_travel_sequence(pos, lvid, gvid, is_transition, final_gvid, is_gu
     return true
 end
 
+-- Puts everything back when a journey fails with a script error. Without this is_traveling stayed set:
+-- no travel options on the map, no damage taken and no weapons until a reload.
+local function emergency_reset(where, err)
+    printf("[TLRA] ERROR in %s, journey cancelled: %s", where, tostring(err))
+    pcall(process_refund, 0)
+    pcall(stop_travel_logic)
+    pcall(tlra_clear)
+    tlra.is_traveling = false
+    tlra_is_traveling = false
+    tlra_restore_weapons(false)
+end
+
+function start_travel_sequence(...)
+    if tlra.is_traveling or tlra.changing_level then return false end
+    -- The previous trip still has a delayed teleport/cleanup pending for about a second
+    if tlra.last_travel_end_tg and time_global() - tlra.last_travel_end_tg < 2500 then return false end
+    local ok, res = pcall(start_travel_sequence_impl, ...)
+    if ok then return res end
+    emergency_reset("start_travel_sequence", res)
+    return false
+end
+
 -- ============================================================
 -- 5. Callbacks
 -- ============================================================
@@ -3003,7 +3099,7 @@ end
 -- The world keeps running while the journey is simulated and the actor stands in place,
 -- so stalkers and mutants must not pick the traveling actor as an enemy.
 function on_enemy_eval(_, enemy, flags)
-    if tlra.is_traveling and enemy and enemy:id() == AC_ID then
+    if (tlra.is_traveling or tlra.changing_level) and enemy and enemy:id() == AC_ID then
         flags.override = true
         flags.result = false
     end
@@ -3212,6 +3308,20 @@ function actor_on_first_update()
     end)
 
 
+    -- Arrived through ChangeLevel: unlock pulses queued on the old level are lost and the engine keeps its
+    -- weapon/key locks across the load, so the unlock has to run here.
+    if load_var(db.actor, KEY_ARRIVED, false) then
+        save_var(db.actor, KEY_ARRIVED, false)
+        tlra.player_ready = false
+        set_safety_active(60.0)
+        local arrived_tg = time_global()
+        CreateTimeEvent("tlra", "arrival_unlock", 0.5, function()
+            if not (db.actor and (tlra.player_ready or time_global() - arrived_tg > 20000)) then return false end
+            schedule_arrival_weapon_unlock(true)
+            return true
+        end)
+    end
+
     local pos, _, _, final_gvid = tlra_load()
     if pos and final_gvid then
         tlra.player_ready = false
@@ -3236,9 +3346,11 @@ function actor_on_first_update()
         end
         if not (db.actor and alife()) then return false end
         if not tlra.player_ready then return false end
+        if tlra.is_traveling then return true end
 
         local pos, lvid, gvid, final_gvid, f_pos, f_lvid, n_pos, n_lvid, n_gvid, n_dir = tlra_load()
         if not pos or not final_gvid then 
+            if pos then tlra_clear() end -- stale state would make the next trip free and refundable
             tlra_log(" No pending journey found on load.")
             return true 
         end
@@ -3272,24 +3384,8 @@ function actor_on_first_update()
         end)
 
         if actor_lid == final_lid then
-            local cfg = tlra.active_config or refresh_active_config()
-            if cfg and cfg.border_travel_only then
-                tlra_msg(tlra_str("tlra_msg_dest_reached"), 4)
-
-                -- v2.1.9: SafeSpawn integration after level transition arrival
-                pcall(function()
-                    if _G.safespawn and _G.safespawn.perform_silo then
-                        CreateTimeEvent("SafeSpawn", "ExecuteSilo", 1, _G.safespawn.perform_silo)
-                        tlra_log(" SafeSpawn perform_silo scheduled on border arrival (1s delay).")
-                    end
-                end)
-
-                tlra_clear()
-                schedule_arrival_weapon_unlock(true)
-            else
-                tlra_msg(tlra_str("tlra_msg_final_zone"), 4)
-                start_travel_sequence(f_pos or db.actor:position(), f_lvid or db.actor:level_vertex_id(), final_gvid, false, final_gvid)
-            end
+            tlra_msg(tlra_str("tlra_msg_final_zone"), 4)
+            start_travel_sequence(f_pos or db.actor:position(), f_lvid or db.actor:level_vertex_id(), final_gvid, false, final_gvid)
         else
             tlra_msg(tlra_str("tlra_msg_resuming"), 4)
             -- v1.8: Ensure dynamic map is ready before resuming
@@ -3297,7 +3393,7 @@ function actor_on_first_update()
             if actor_lvl and not tlra.dynamic_map[actor_lvl] then
                 build_dynamic_map()
             end
-            start_travel_sequence(db.actor:position(), db.actor:level_vertex_id(), final_gvid, true, final_gvid)
+            start_travel_sequence(f_pos or db.actor:position(), f_lvid or db.actor:level_vertex_id(), final_gvid, true, final_gvid)
         end
         return true
     end)
@@ -3320,7 +3416,12 @@ function on_map_spot_menu_add_property(pui, id, ln)
     end
 
     local is_valid = true
-    local specs = get_fft_journey_specs(id, ln)
+    -- An error in the price/time preview must not cost the player the whole menu
+    local ok_specs, specs = pcall(get_fft_journey_specs, id, ln)
+    if not ok_specs then
+        printf("[TLRA] ERROR reading Fair Fast Travel trip data: %s", tostring(specs))
+        specs = nil
+    end
     if game_fast_travel then
         local se_obj = alife_object(id)
         if not se_obj then return end
@@ -3470,7 +3571,9 @@ function on_map_spot_menu_property_clicked(pui, id, ln, t)
             if game_fast_travel.set_menu_option then
                 game_fast_travel.set_menu_option(result, "gt", true)
             end
-            game_fast_travel.map_spot_menu_property_clicked(nil, id, ln, result)
+            local ok, err = pcall(game_fast_travel.map_spot_menu_property_clicked, nil, id, ln, result)
+            tlra.force_instant_guide = nil -- FFT may refuse the trip before our hook clears this
+            if not ok then printf("[TLRA] ERROR in Fair Fast Travel guide trip: %s", tostring(err)) end
         end
     end
 end
@@ -3534,9 +3637,18 @@ function abort_travel_safe()
     end)
 end
 
+-- is_paused alone could freeze the trip forever if something else closed the map during an ambush prompt
+local function ambush_window_open()
+    if not tlra.is_paused then return false end
+    if ui_tlra_travel_map and ui_tlra_travel_map.is_open and ui_tlra_travel_map.is_open() then return true end
+    tlra.is_paused = false
+    return false
+end
+
 function on_key_press(key)
     tlra.player_ready = true
     if not tlra.is_traveling then return end
+    if ambush_window_open() then return end -- it handles its own keys
     if key == DIK_keys.DIK_BACK or key == DIK_keys.DIK_ESCAPE then
         abort_travel_safe()
     end
@@ -3552,18 +3664,17 @@ function on_key_release(key)
     local recall_bind = DIK_keys.DIK_BACKSLASH -- 43
     local recall_mod = 0
     if ui_mcm then
-        local b = ui_mcm.get("fftd/gen/squad_tp_bind")
-        if b ~= nil then
-            if b == -1 then
-                return -- Explicitly disabled in MCM
-            elseif b > 0 then
-                recall_bind = b
-                recall_mod = ui_mcm.get("fftd/gen/squad_tp_mod") or 0
+        local b = tonumber(ui_mcm.get("fftd/gen/squad_tp_bind"))
+        if b then
+            if b <= 0 then
+                return -- Unbound or disabled in MCM
             end
+            recall_bind = b
+            recall_mod = ui_mcm.get("fftd/gen/squad_tp_mod") or 0
         end
     end
 
-    local mod_ok = (not recall_mod or recall_mod == 0) or (ui_mcm and ui_mcm.get_mod_key(recall_mod))
+    local mod_ok = (not recall_mod or recall_mod == 0) or (ui_mcm and ui_mcm.get_mod_key and ui_mcm.get_mod_key(recall_mod))
     if key == recall_bind and mod_ok then
         local tg = time_global()
         if tg - last_recall_time > 800 then
@@ -3577,7 +3688,8 @@ function on_key_release(key)
 end
 
 
-local function get_real_max_weight()
+-- Global: the travel map reads it too
+function get_real_max_weight()
     if not (db and db.actor) then return 80 end
     
     local actor = db.actor
@@ -3617,7 +3729,7 @@ end
 -- ============================================================
 -- 6. Update Loop
 -- ============================================================
-function actor_on_update()
+local function actor_on_update_impl()
     check_and_clear_watchdog()
 
     local actor = db.actor
@@ -3722,6 +3834,9 @@ function actor_on_update()
     local dt = (tg - tlra.last_update_tg) / 1000
     tlra.last_update_tg = tg
     tlra.next_update    = tg + 100
+
+    -- Ambush window open: no stamina drain, events or progress until the player decides
+    if ambush_window_open() then return end
 
     local cfg = tlra.active_config
 
@@ -3942,6 +4057,17 @@ function actor_on_update()
     end
 end
 
+function actor_on_update()
+    local ok, err = pcall(actor_on_update_impl)
+    if ok then return end
+    if tlra.is_traveling then
+        emergency_reset("actor_on_update", err)
+    elseif tlra._last_update_err ~= err then
+        tlra._last_update_err = err
+        printf("[TLRA] ERROR in actor_on_update: %s", tostring(err))
+    end
+end
+
 function spawn_dot(index)
     local dp = tlra.dot_positions[index]
     if not dp then return end
@@ -3952,6 +4078,35 @@ function spawn_dot(index)
         level.map_add_object_spot_ser(se.id, "primary_object", "")
         tlra.dot_ids[index] = se.id
     end
+end
+
+-- Leaves for another level. ChangeLevel waits 3 seconds for its fade, so stay protected until then
+-- and leave a mark for the destination level to unlock weapons and input.
+local function leave_for_level(pos, lvid, gvid)
+    purge_transient_time_events()
+    check_and_skip_surges()
+    tlra_clear()
+    set_safety_active(90.0)
+    tlra.changing_level = true
+    save_var(db.actor, KEY_ARRIVED, true)
+    ChangeLevel(pos, lvid, gvid, vector():set(0, 0, 1), true)
+end
+
+-- "Final leg" option: where the last transition of the route drops you on the destination level
+local function border_arrival(src_lvl, dst_lvl)
+    local path = find_zone_path(src_lvl, dst_lvl)
+    if not (path and #path > 1) then return nil end
+    local ids = tlra.door_registry[path[#path-1]] and tlra.door_registry[path[#path-1]][dst_lvl]
+    for _, id in ipairs(ids or {}) do
+        local ok, pos, lvid, gvid = pcall(function()
+            local obj = alife_object(id)
+            return obj.dest_position, obj.dest_level_vertex_id, obj.dest_game_vertex_id
+        end)
+        if ok and pos and lvid and gvid and lvid ~= INVALID_LVID and gvid < 65535 then
+            return vector():set(pos.x, pos.y, pos.z), lvid, gvid
+        end
+    end
+    return nil
 end
 
 function complete_travel_sequence()
@@ -4011,6 +4166,11 @@ function complete_travel_sequence()
     local gvid = final_gvid
 
     if is_cross_zone then
+        if get_config("border_travel_only") then
+            local b_pos, b_lvid, b_gvid = border_arrival(resolve_level_name(actor_lid), resolve_level_name(final_lid))
+            if b_pos then final_pos, final_lvid, gvid = b_pos, b_lvid, b_gvid end
+        end
+
         tlra_log(" Cross-Zone Direct Arrival to %s via ChangeLevel: pos=(%f, %f, %f) gvid=%d lvid=%d",
             resolve_level_name(final_lid), final_pos.x, final_pos.y, final_pos.z, gvid, final_lvid)
 
@@ -4019,14 +4179,7 @@ function complete_travel_sequence()
 
         -- Jump clock to destination arrival time and clear travel flags
         advance_travel_time(1)
-        purge_transient_time_events()
-        set_safety_active(90.0)
-        check_and_skip_surges()
-        schedule_arrival_weapon_unlock(true)
-        tlra_clear()
-
-        -- Engine ChangeLevel directly to target coordinates on destination level
-        ChangeLevel(final_pos, final_lvid, gvid, vector():set(0, 0, 1), true)
+        leave_for_level(final_pos, final_lvid, gvid)
         return
     end
 
@@ -4043,7 +4196,8 @@ function complete_travel_sequence()
                 final_pos.y,
                 final_pos.z - dir.z * pullback
             )
-            final_pos = get_safe_pos(offset_pos)
+            -- Pulled back into a wall or off the walkable area? Arrive at the destination itself instead
+            final_pos = get_safe_pos(snap_route_point(offset_pos) or final_pos)
             tlra_log(" Arrival offset applied: %dm before destination (pullback=%.1fm)", offset_m, pullback)
         else
             final_pos = get_safe_pos(final_pos)
@@ -4136,7 +4290,7 @@ function detect_ambush(virtual_pos, cur_ratio)
     cur_ratio = cur_ratio or (tlra.travel_dist and tlra.travel_dist > 0 and (tlra.current_dist / tlra.travel_dist)) or 0.0
 
     -- Safe zone protection (start and destination buffers)
-    if cur_ratio < 0.08 or cur_ratio > 0.92 then
+    if tlra.active_config.safe_zone_protection ~= false and (cur_ratio < 0.08 or cur_ratio > 0.92) then
         return false
     end
 
@@ -4201,7 +4355,8 @@ function detect_ambush(virtual_pos, cur_ratio)
         pcall(function()
             for id, _ in pairs(board.squads) do
                 local squad = alife_object(id)
-                if squad and (type(squad) == "userdata") and squad.position then
+                local is_companion = axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[id]
+                if squad and not is_companion and (type(squad) == "userdata") and squad.position then
                     local s_gvid = squad.m_game_vertex_id
                     local s_lid = -1
                     local ok_lid, res_lid = pcall(function() return gg:vertex(s_gvid):level_id() end)
@@ -4216,9 +4371,9 @@ function detect_ambush(virtual_pos, cur_ratio)
                     if ok_comm then community = res_comm end
 
                     local is_hostile = false
-                    if community == "monster" or community == "zombied" or community == "monolith" then
+                    if community == "monster" or community == "zombied" then
                         is_hostile = true
-                    else
+                    elseif community and community ~= "none" then
                         local rel = relation_registry.community_relation(community, db.actor:character_community())
                         if rel and rel < 0 then
                             is_hostile = true
@@ -4230,20 +4385,13 @@ function detect_ambush(virtual_pos, cur_ratio)
                         if not is_transition then
                             -- Same-level: evaluate squads on current level
                             if s_lid == actor_lid or s_lvl == actor_lvl then
-                                dist = traveler_pos:distance_to(squad.position)
+                                dist = route_d2(traveler_pos, squad.position) -- map positions carry no height
                             end
                         else
                             -- Cross-zone: evaluate squads on the traveler's active segment level
-                            if s_lvl == traveler_lvl or string.find(traveler_lvl, s_lvl) or string.find(s_lvl, traveler_lvl) then
-                                if traveler_uv and ui_tlra_travel_map and ui_tlra_travel_map.coord_to_global_uv then
-                                    local s_uv = ui_tlra_travel_map.coord_to_global_uv(squad.position, s_lvl)
-                                    if s_uv then
-                                        local du = traveler_uv.x - s_uv.x
-                                        local dv = traveler_uv.y - s_uv.y
-                                        -- Global UV distance scaled to meters (~1.3 px/meter)
-                                        dist = math.sqrt(du * du + dv * dv) / 1.3
-                                    end
-                                end
+                            if s_lvl == (resolve_level_name(traveler_lvl) or traveler_lvl) and traveler_uv and has_map_place(s_lvl) then
+                                -- Compare in metres on that level: the map scale differs per level and axis
+                                dist = route_d2(ui_tlra_travel_map.global_uv_to_coord(traveler_uv.x, traveler_uv.y, s_lvl), squad.position)
                             end
                         end
 
@@ -4269,10 +4417,13 @@ function detect_ambush(virtual_pos, cur_ratio)
 
     -- 2. Check local online objects if traveler is on the current level
     if not ambush_triggered and (not is_transition or traveler_lvl == actor_lvl) then
+        if is_transition and traveler_uv and has_map_place(actor_lvl) then
+            traveler_pos = ui_tlra_travel_map.global_uv_to_coord(traveler_uv.x, traveler_uv.y, actor_lvl)
+        end
         for id, obj in pairs(db.storage) do
             local npc = level.object_by_id(id)
-            if npc and npc:alive() and (npc:id() ~= db.actor:id()) then
-                local dist = traveler_pos:distance_to(npc:position())
+            if npc and npc:id() ~= AC_ID and (IsStalker(npc) or IsMonster(npc)) and npc:alive() then
+                local dist = route_d2(traveler_pos, npc:position())
                 if dist < radius then
                     local is_hostile = false
                     if IsMonster(npc) then
@@ -4501,6 +4652,7 @@ function apply_final_stats(skipped_sec)
 
     local hours = skipped_sec / 3600
     local drain_mod = tlra._weight_drain_mod or 1.0
+    tlra.speed_mod = math.max(0.05, tlra.speed_mod or 1.0)
 
     local hr = (cfg.hunger_rate or 0.10)
     local diet_applied = apply_diet_system_hunger(hours, hr * 0.1 / tlra.speed_mod, drain_mod)
@@ -4593,6 +4745,7 @@ function purge_orphan_dots()
 end
 
 function trigger_encounter(ambush_info)
+    if not (tlra.is_traveling and tlra.start_pos and db.actor) then return end
     if ui_tlra_travel_map and ui_tlra_travel_map.close_map then ui_tlra_travel_map.close_map() end
     tlra.is_paused = false
     set_safety_active(60.0)
@@ -4617,13 +4770,16 @@ function trigger_encounter(ambush_info)
     local encounter_gvid = nil
 
     if ambush_info and ambush_info.squad_lvl then
-        local current_level = level.name()
-        encounter_lvl = ambush_info.squad_lvl
-        if encounter_lvl ~= current_level and string.find(current_level, encounter_lvl) == nil and string.find(encounter_lvl, current_level) == nil then
-            is_offline_level = true
-            encounter_pos  = ambush_info.squad_pos
-            encounter_lvid = ambush_info.squad_lvid or 0
-            encounter_gvid = ambush_info.squad_gvid or 0
+        encounter_lvl = resolve_level_name(ambush_info.squad_lvl) or ambush_info.squad_lvl
+        if encounter_lvl ~= (resolve_level_name(level.name()) or level.name()) then
+            if ambush_info.squad_pos and ambush_info.squad_lvid and ambush_info.squad_gvid and ambush_info.squad_lvid ~= INVALID_LVID then
+                is_offline_level = true
+                encounter_pos  = ambush_info.squad_pos
+                encounter_lvid = ambush_info.squad_lvid
+                encounter_gvid = ambush_info.squad_gvid
+            else
+                ambush_info = nil -- position belongs to another level, useless here
+            end
         end
     end
 
@@ -4633,10 +4789,6 @@ function trigger_encounter(ambush_info)
         teleport_companions(encounter_pos, encounter_lvid, encounter_gvid)
 
         advance_travel_time(ratio)
-        purge_transient_time_events()
-        set_safety_active(90.0)
-        check_and_skip_surges()
-        schedule_arrival_weapon_unlock(true)
 
         local refund = process_refund(ratio)
         local refund_str = (refund and refund > 0) and string.format(tlra_str("tlra_msg_ru_refunded"), refund) or ""
@@ -4644,17 +4796,18 @@ function trigger_encounter(ambush_info)
 
         cleanup_dots()
         stop_travel_logic()
-        tlra_clear()
-
-        -- Engine ChangeLevel to the offline level straight into the battle!
-        ChangeLevel(encounter_pos, encounter_lvid, encounter_gvid, vector():set(0, 0, 1), true)
+        leave_for_level(encounter_pos, encounter_lvid, encounter_gvid)
         return
     end
 
     -- Online / Local Level Encounter:
     tlra_log("!!! LOCAL ENCOUNTER TRIGGERED at ratio %.2f - Start pos: %.1f %.1f %.1f", ratio, tlra.start_pos.x, tlra.start_pos.y, tlra.start_pos.z)
     if ambush_info and ambush_info.squad_pos then
-        encounter_pos = ambush_info.squad_pos
+        -- Drop out some 30 m short of the enemy, on the side you came from, not on top of them
+        local sq = ambush_info.squad_pos
+        local d = route_d2(tlra.start_pos, sq)
+        local k = d > 1 and math.min(30, d) / d or 0
+        encounter_pos = snap_route_point(vector():set(sq.x + (tlra.start_pos.x - sq.x) * k, sq.y, sq.z + (tlra.start_pos.z - sq.z) * k)) or sq
     elseif tlra.is_transition then
         local exit_door = tlra.first_door_pos or tlra.start_pos
         local leg_ratio = math.min(1.0, ratio * 2.0)
@@ -4748,7 +4901,8 @@ function teleport_companions(pos, lvid, gvid, forced)
     end
 
     pos = pos or db.actor:position()
-    lvid = lvid or db.actor:level_vertex_id()
+    -- An off-navmesh vertex id crashes the engine in vertex_position / teleport_object
+    if not lvid or lvid == INVALID_LVID or lvid == -1 then lvid = db.actor:level_vertex_id() end
     gvid = gvid or db.actor:game_vertex_id()
 
     -- Destination on another level: lvid/pos belong to that level's navmesh, so level.* calls (current level) must not be used
@@ -4836,10 +4990,12 @@ function teleport_companions(pos, lvid, gvid, forced)
     for _, se_squad in ipairs(valid_squads) do
         -- Teleport squad entity itself (critical for axr_companions / Useful Idiots sync)
         pcall(function()
-            if se_squad.online == false and se_squad.force_change_position then
-                se_squad:force_change_position(anchor_pos)
+            if cross_level or se_squad.online == false then
+                if not cross_level and se_squad.force_change_position then
+                    se_squad:force_change_position(anchor_pos)
+                end
+                sim:teleport_object(se_squad.id, gvid, lvid, anchor_pos)
             end
-            sim:teleport_object(se_squad.id, gvid, lvid, anchor_pos)
         end)
 
         for k in se_squad:squad_members() do
@@ -4879,10 +5035,15 @@ function teleport_companions(pos, lvid, gvid, forced)
                     db.spawned_vertex_by_id[member_id] = nil
                 end
 
-                -- Teleport server object (authoritative cross-level / switch-distance movement)
-                pcall(function()
-                    sim:teleport_object(member_id, gvid, final_lvid, final_pos)
-                end)
+                -- teleport_object takes an online NPC offline and destroys its game object; touching that object
+                -- afterwards crashed the game. On this level online NPCs are moved directly (as Fair Fast Travel does).
+                local online_obj = level.object_by_id(member_id) or (db.storage[member_id] and db.storage[member_id].object)
+                if cross_level or not online_obj then
+                    online_obj = nil
+                    pcall(function()
+                        sim:teleport_object(member_id, gvid, final_lvid, final_pos)
+                    end)
+                end
 
                 -- If forced recall, clear wait/cover/patrol behaviors on server object so companion follows actor
                 if forced then
@@ -4897,7 +5058,6 @@ function teleport_companions(pos, lvid, gvid, forced)
                 end
 
                 -- If online, reset animations and set client object position
-                local online_obj = level.object_by_id(member_id) or (db.storage[member_id] and db.storage[member_id].object)
                 if online_obj then
                     if forced then
                         pcall(function()

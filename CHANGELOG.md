@@ -1,5 +1,21 @@
 # The Long Road Ahead - Changelog
 
+## Unreleased
+
+### 🐛 Bug Pass *(checked in a simulated engine, untested in-game)*
+- **Weapons, items and PDA locked after arriving on another level**: the unlock ran on the old level and was lost in the loading screen. It now runs on the destination level. You also stay protected during the fade before the level change.
+- **Crash on companion recall**: online companions were taken offline and then touched after the game had removed them. They are now moved directly. Invalid ground positions no longer reach the engine.
+- **No travel options / stuck journey**: a script error during travel left the mod believing you were still traveling. The journey is now cancelled cleanly and the error is written to the log.
+- **Thrown under the map**: if the arrival or drop-out spot isn't walkable, the nearest walkable ground is used.
+- **Route map**: routes now go through the real level transitions, undergrounds without a place on the map (e.g. Jupiter Underground) are no longer drawn in the middle of it, and levels with similar names no longer share roads or enemies.
+- **Ambushes**: companions and friendly Monolith squads no longer ambush you, distances are measured in metres on the right level, you drop out about 30 m short of the enemy instead of on top of them, and stamina no longer drains while the ambush window is open.
+- **Planned routes**: aborting puts you on the route you drew, and panning no longer sticks at the map edge.
+- **Northern levels**: traveling between them works while the Brain Scorcher is still active. Entering them from the south is still blocked.
+- **"Final Leg" option** works again: you arrive at the border of the destination level.
+- **Saves made mid-journey** no longer make the next trip free, and resumed cross-level trips head for the right place.
+- **Fair Fast Travel**: trips handed over to this mod are no longer also charged and carried out by Fair Fast Travel. An unbound recall key stays unbound.
+- **Debug logging** option writes to the log again.
+
 ## v2.5.0 — Plan Your Own Route
 
 ### 🧭 Plan Your Own Route
